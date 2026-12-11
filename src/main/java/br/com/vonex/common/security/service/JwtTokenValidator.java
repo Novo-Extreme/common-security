@@ -16,17 +16,44 @@ import java.util.*;
 public class JwtTokenValidator {
 
     private final Algorithm algorithm;
+    private final McpTokenVerifier mcpTokenVerifier;
 
     public JwtTokenValidator(@Value("${security.secretKey}") String secret) {
+        this(secret, null);
+    }
+
+    /**
+     * @param mcpTokenVerifier confere o token do MCP (RS256); {@code null} = token do MCP recusado.
+     */
+    public JwtTokenValidator(String secret, McpTokenVerifier mcpTokenVerifier) {
         this.algorithm = Algorithm.HMAC256(secret);
+        this.mcpTokenVerifier = mcpTokenVerifier;
+    }
+
+    /** Token do MCP: assinado em RS256 pelo login OAuth. O token da tela e HS256. */
+    public boolean isMcpToken(String token) {
+        try {
+            return McpTokenVerifier.ALGORITHM.equals(JWT.decode(token).getAlgorithm());
+        } catch (JWTVerificationException e) {
+            return false;
+        }
     }
 
     public UserContext validateAndExtractContext(String token) {
         try {
-            DecodedJWT jwt = JWT.require(algorithm)
-                    .withIssuer("auth")
-                    .build()
-                    .verify(token);
+            boolean mcpToken = isMcpToken(token);
+            DecodedJWT jwt;
+            if (mcpToken) {
+                if (mcpTokenVerifier == null) {
+                    throw new JWTVerificationException("MCP token not accepted by this service");
+                }
+                jwt = mcpTokenVerifier.verify(token);
+            } else {
+                jwt = JWT.require(algorithm)
+                        .withIssuer("auth")
+                        .build()
+                        .verify(token);
+            }
 
             Long userId = jwt.getClaim("userId").asLong();
             String login = jwt.getClaim("login").asString();
@@ -34,7 +61,9 @@ public class JwtTokenValidator {
             List<String> roles = jwt.getClaim("roles").asList(String.class);
             List<String> permissions = Collections.emptyList();
             Claim permissionsClaim = jwt.getClaim("permissions");
-            if (!permissionsClaim.isNull() && !permissionsClaim.isMissing()) {
+            // No token do MCP o claim traz so as permissoes dos relatorios do 1.0: as permissoes das
+            // APIs saem das roles, como no token da tela.
+            if (!mcpToken && !permissionsClaim.isNull() && !permissionsClaim.isMissing()) {
                 List<String> parsed = permissionsClaim.asList(String.class);
                 if (parsed != null) {
                     permissions = parsed;
