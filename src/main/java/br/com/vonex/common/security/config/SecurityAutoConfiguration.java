@@ -4,11 +4,16 @@ package br.com.vonex.common.security.config;
 import br.com.vonex.common.security.interceptor.PermissionInterceptor;
 import br.com.vonex.common.security.config.filter.SecurityFilter;
 import br.com.vonex.common.security.service.JwtTokenValidator;
+import br.com.vonex.common.security.service.McpJwksKeyProvider;
+import br.com.vonex.common.security.service.McpRouteAllowlist;
+import br.com.vonex.common.security.service.McpTokenVerifier;
 import br.com.vonex.common.security.service.OrganizationalFilterService;
 import br.com.vonex.common.security.service.PermissionValidationService;
 import br.com.vonex.common.security.service.RolePermissionResolver;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -22,6 +27,7 @@ import java.time.Duration;
 
 @Slf4j
 @AutoConfiguration
+@EnableConfigurationProperties(McpTokenProperties.class)
 @ConditionalOnClass(name = "org.springframework.web.servlet.DispatcherServlet")
 @ConditionalOnProperty(
         prefix = "security.permission",
@@ -39,9 +45,32 @@ public class SecurityAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public JwtTokenValidator jwtTokenValidator(@Value("${security.secretKey}") String secretKey) {
+    public JwtTokenValidator jwtTokenValidator(@Value("${security.secretKey}") String secretKey,
+                                               ObjectProvider<McpTokenVerifier> mcpTokenVerifier) {
         log.info("✅ Creating JwtTokenValidator bean");
-        return new JwtTokenValidator(secretKey);
+        return new JwtTokenValidator(secretKey, mcpTokenVerifier.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "security.mcp", name = "enabled", havingValue = "true")
+    public McpTokenVerifier mcpTokenVerifier(McpTokenProperties properties) {
+        if (properties.getJwksUri() == null || properties.getJwksUri().isBlank()) {
+            throw new IllegalStateException("security.mcp.jwks-uri is required when security.mcp.enabled=true");
+        }
+        log.info("✅ MCP token accepted (issuer {}, JWKS {})", properties.getIssuer(), properties.getJwksUri());
+        McpJwksKeyProvider keyProvider = new McpJwksKeyProvider(
+                properties.getJwksUri(), properties.getJwksMinRefreshInterval(), properties.getJwksTimeout());
+        return new McpTokenVerifier(keyProvider, properties.getIssuer(), properties.getAudience(), properties.getScope());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "security.mcp", name = "enabled", havingValue = "true")
+    public McpRouteAllowlist mcpRouteAllowlist(McpTokenProperties properties) {
+        McpRouteAllowlist allowlist = new McpRouteAllowlist(properties.getAllowedRoutes());
+        log.info("✅ MCP token allowed on {} route(s): {}", allowlist.size(), properties.getAllowedRoutes());
+        return allowlist;
     }
 
     @Bean
@@ -108,8 +137,9 @@ public class SecurityAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public SecurityFilter securityFilter(JwtTokenValidator jwtTokenValidator) {
+    public SecurityFilter securityFilter(JwtTokenValidator jwtTokenValidator,
+                                         ObjectProvider<McpRouteAllowlist> mcpRouteAllowlist) {
         log.info("✅ Creating SecurityFilter bean");
-        return new SecurityFilter(jwtTokenValidator);
+        return new SecurityFilter(jwtTokenValidator, mcpRouteAllowlist.getIfAvailable());
     }
 }
