@@ -59,6 +59,12 @@ public class McpJwksKeyProvider implements RSAKeyProvider {
             return null;
         }
         RSAPublicKey key = keys.get(keyId);
+        return key != null ? key : loadKey(keyId);
+    }
+
+    /** Quem chega durante a leitura do JWKS espera por ela, em vez de ser recusado sem chave. */
+    private synchronized RSAPublicKey loadKey(String keyId) {
+        RSAPublicKey key = keys.get(keyId);
         if (key == null && refreshAllowed()) {
             refresh();
             key = keys.get(keyId);
@@ -76,7 +82,7 @@ public class McpJwksKeyProvider implements RSAKeyProvider {
         return null;
     }
 
-    private synchronized boolean refreshAllowed() {
+    private boolean refreshAllowed() {
         Instant now = clock.instant();
         if (now.isBefore(lastRefresh.plus(minRefreshInterval))) {
             return false;
